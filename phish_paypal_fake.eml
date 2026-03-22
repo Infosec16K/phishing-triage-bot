@@ -1,0 +1,173 @@
+"""HTML report generator — produces a standalone, self-contained report."""
+
+from datetime        import datetime
+from pathlib         import Path
+from core.email_parser import EmailIOCs
+
+
+VERDICT_COLOR = {
+    "malicious" : "#ff4444",
+    "suspicious": "#ffaa00",
+    "clean"     : "#00cc66",
+    "unknown"   : "#888888",
+    "CRITICAL"  : "#ff2222",
+    "HIGH"      : "#ff7700",
+    "MEDIUM"    : "#ffcc00",
+    "LOW"       : "#88cc00",
+    "CLEAN"     : "#00cc66",
+}
+
+
+def _color(v: str) -> str:
+    return VERDICT_COLOR.get(v.lower() if v else "", VERDICT_COLOR.get(v, "#888888"))
+
+
+def generate_html_report(iocs: EmailIOCs, enriched: dict, score: dict, output_path: str):
+    verdict  = score.get("verdict", "UNKNOWN")
+    sc       = score.get("score", 0)
+    vc       = _color(verdict)
+
+    # ── Build IOC rows ────────────────────────────────────────
+    ioc_rows = ""
+    for key, results in enriched.items():
+        ioc_type, ioc_val = key.split(":", 1)
+        for r in results:
+            if "error" in r:
+                ioc_rows += f"""
+                <tr>
+                  <td>{r.get('source','?').upper()}</td>
+                  <td>{ioc_val}</td>
+                  <td>{ioc_type}</td>
+                  <td style="color:#888">ERROR: {r['error']}</td>
+                  <td>—</td>
+                </tr>"""
+            else:
+                v   = r.get("verdict","unknown")
+                vc2 = _color(v)
+                detail = ""
+                if r.get("source") == "virustotal":
+                    s = r.get("stats", {})
+                    detail = f"Detections: {s.get('malicious',0)}/{s.get('total',0)}"
+                elif r.get("source") == "abuseipdb":
+                    detail = f"Abuse Score: {r.get('abuse_score','?')}/100 | Reports: {r.get('total_reports','?')}"
+                elif r.get("source") == "otx":
+                    detail = f"Pulses: {r.get('pulse_count','?')}"
+                elif r.get("source") == "shodan":
+                    detail = f"Ports: {r.get('open_ports',[])} | CVEs: {len(r.get('vulns',[]))}"
+
+                ioc_rows += f"""
+                <tr>
+                  <td>{r.get('source','?').upper()}</td>
+                  <td style="word-break:break-all">{ioc_val}</td>
+                  <td>{ioc_type}</td>
+                  <td style="color:{vc2};font-weight:bold">{v.upper()}</td>
+                  <td>{detail}</td>
+                </tr>"""
+
+    # ── Factor rows ───────────────────────────────────────────
+    factor_rows = ""
+    for f in score.get("factors", []):
+        factor_rows += f"""
+        <tr>
+          <td style="color:#ff7700;font-weight:bold">{f['impact']}</td>
+          <td>{f['factor']}</td>
+          <td style="word-break:break-all">{f['value']}</td>
+        </tr>"""
+
+    # ── Attachment rows ───────────────────────────────────────
+    att_rows = ""
+    for att in iocs.attachments:
+        att_rows += f"""
+        <tr>
+          <td>{att['filename']}</td>
+          <td>{att['content_type']}</td>
+          <td>{att['size_bytes']} bytes</td>
+          <td style="word-break:break-all;font-size:11px">{att['sha256']}</td>
+        </tr>"""
+
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Phishing Triage Report</title>
+<style>
+  :root {{
+    --bg: #0d1117; --card: #161b22; --border: #30363d;
+    --text: #c9d1d9; --muted: #8b949e; --accent: #58a6ff;
+  }}
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{ background: var(--bg); color: var(--text); font-family: 'Courier New', monospace; padding: 24px; }}
+  h1 {{ color: var(--accent); margin-bottom: 6px; }}
+  h2 {{ color: var(--accent); font-size: 15px; margin: 24px 0 10px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }}
+  .meta {{ color: var(--muted); font-size: 12px; margin-bottom: 24px; }}
+  .score-box {{
+    display: inline-block; border: 2px solid {vc}; padding: 16px 32px;
+    border-radius: 8px; margin: 16px 0;
+  }}
+  .score-val {{ font-size: 48px; font-weight: bold; color: {vc}; }}
+  .score-label {{ font-size: 22px; color: {vc}; }}
+  .email-meta {{ background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 16px; margin-bottom: 16px; }}
+  .email-meta tr td:first-child {{ color: var(--muted); padding-right: 16px; white-space: nowrap; }}
+  table {{ width: 100%; border-collapse: collapse; background: var(--card); border-radius: 6px; overflow: hidden; margin-bottom: 16px; }}
+  th {{ background: #1c2128; color: var(--accent); text-align: left; padding: 10px 12px; font-size: 12px; }}
+  td {{ padding: 8px 12px; border-top: 1px solid var(--border); font-size: 12px; vertical-align: top; }}
+  tr:hover {{ background: #1c2128; }}
+  .badge {{ display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; }}
+  footer {{ margin-top: 32px; color: var(--muted); font-size: 11px; text-align: center; }}
+</style>
+</head>
+<body>
+<h1>🔐 Phishing Triage Report</h1>
+<div class="meta">Generated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S UTC')} | Tool: Phishing Triage Bot v1.0</div>
+
+<h2>Overall Verdict</h2>
+<div class="score-box">
+  <div class="score-val">{sc}/100</div>
+  <div class="score-label">{verdict}</div>
+</div>
+
+<h2>Email Metadata</h2>
+<table class="email-meta">
+  <tr><td>Subject</td><td>{iocs.subject or 'N/A'}</td></tr>
+  <tr><td>From</td><td>{iocs.sender or 'N/A'}</td></tr>
+  <tr><td>Reply-To</td><td>{iocs.reply_to or 'N/A'}</td></tr>
+  <tr><td>Date</td><td>{iocs.date or 'N/A'}</td></tr>
+  <tr><td>X-Mailer</td><td>{iocs.x_mailer or 'N/A'}</td></tr>
+  <tr><td>Received IPs</td><td>{', '.join(iocs.received_ips) or 'N/A'}</td></tr>
+</table>
+
+<h2>Threat Intelligence Results</h2>
+<table>
+  <thead><tr><th>Source</th><th>IOC</th><th>Type</th><th>Verdict</th><th>Details</th></tr></thead>
+  <tbody>{ioc_rows or '<tr><td colspan=5 style="color:var(--muted)">No IOCs enriched</td></tr>'}</tbody>
+</table>
+
+<h2>Scoring Factors</h2>
+<table>
+  <thead><tr><th>Impact</th><th>Factor</th><th>Value</th></tr></thead>
+  <tbody>{factor_rows or '<tr><td colspan=3 style="color:var(--muted)">No factors triggered</td></tr>'}</tbody>
+</table>
+
+{'<h2>Attachments</h2><table><thead><tr><th>Filename</th><th>Type</th><th>Size</th><th>SHA256</th></tr></thead><tbody>' + att_rows + '</tbody></table>' if att_rows else ''}
+
+<h2>IOC Summary</h2>
+<table>
+  <thead><tr><th>Total Checked</th><th>Malicious</th><th>Suspicious</th><th>Clean</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>{score['ioc_summary']['total']}</td>
+      <td style="color:#ff4444">{score['ioc_summary']['malicious']}</td>
+      <td style="color:#ffaa00">{score['ioc_summary']['suspicious']}</td>
+      <td style="color:#00cc66">{score['ioc_summary']['clean']}</td>
+    </tr>
+  </tbody>
+</table>
+
+<footer>Phishing Triage Bot — SOC Analyst Tool | MITRE ATT&CK: T1566 — Phishing</footer>
+</body>
+</html>"""
+
+    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write(html)
